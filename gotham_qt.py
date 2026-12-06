@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # Часы Gotham и строка трека Audacious. Не часть Джарвиса.
 # Окно без рамки, под остальными окнами, перетаскивается мышью.
+# Клик по полоске — перемотка; ‹ › — предыдущий / следующий трек.
 
 from __future__ import annotations
 
@@ -17,7 +18,7 @@ from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "xcb")
 
-from PySide6.QtCore import QPoint, Qt, QTimer, Signal
+from PySide6.QtCore import QPoint, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QGuiApplication, QPainter
 from PySide6.QtWidgets import QApplication, QWidget
 
@@ -27,6 +28,12 @@ _DIR = Path.home() / ".conky"
 _POS_PATH = _DIR / "gotham_qt.pos"
 _LOCK_PATH = _DIR / "gotham_qt.lock"
 _TRACK_WIDTH = 720
+_BTN_GAP = 8
+_BAR_H = 3
+_BAR_GAP = 6
+_DRAG_SLOP = 4
+_TICK_W = 10
+_TICK_H = 4
 
 
 def _run(args: list[str]) -> str:
@@ -44,9 +51,13 @@ def _run(args: list[str]) -> str:
     return (result.stdout or "").strip()
 
 
+def _audacious_running() -> bool:
+    return subprocess.run(["pgrep", "-x", "audacious"], capture_output=True).returncode == 0
+
+
 def current_track() -> str:
-    """Та же строка, что muzinfo-now.sh: пусто, если Audacious не запущен."""
-    if subprocess.run(["pgrep", "-x", "audacious"], capture_output=True).returncode != 0:
+    """Строка трека; пусто, если Audacious не запущен."""
+    if not _audacious_running():
         return ""
     artist = _run(["audtool", "--current-song-tuple-data", "artist"])
     title = _run(["audtool", "--current-song-tuple-data", "title"])
@@ -72,8 +83,33 @@ def current_track() -> str:
     return raw.strip()
 
 
+def playback_progress() -> tuple[float, float]:
+    """(позиция_сек, длина_сек). Для радио длина часто 0."""
+    if not _audacious_running():
+        return 0.0, 0.0
+    try:
+        pos = float(_run(["audtool", "--current-song-output-length-seconds"]) or 0)
+        length = float(_run(["audtool", "--current-song-length-seconds"]) or 0)
+    except ValueError:
+        return 0.0, 0.0
+    return max(0.0, pos), max(0.0, length)
+
+
+def seek_to(seconds: float) -> None:
+    _run(["audtool", "--playback-seek", str(max(0, int(round(seconds))))])
+
+
+def playlist_prev() -> None:
+    _run(["audtool", "--playlist-reverse"])
+
+
+def playlist_next() -> None:
+    _run(["audtool", "--playlist-advance"])
+
+
 class GothamClock(QWidget):
-    track_changed = Signal(str)
+    # text, position_sec, length_sec
+    track_changed = Signal(str, float, float)
 
     def __init__(self):
         super().__init__()
@@ -85,10 +121,18 @@ class GothamClock(QWidget):
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self.setCursor(Qt.CursorShape.ArrowCursor)
         self._track = ""
+        self._pos_sec = 0.0
+        self._len_sec = 0.0
         self._stamp = ""
         self._drag: QPoint | None = None
+        self._press_global: QPoint | None = None
+        self._pending: str | tuple[str, int] | None = None
         self._placed = False
+        self._prev_rect = QRect()
+        self._next_rect = QRect()
+        self._bar_rect = QRect()
         self.track_changed.connect(self._set_track)
         self._fit()
         threading.Thread(target=self._track_loop, name="gotham-track", daemon=True).start()
@@ -103,14 +147,17 @@ class GothamClock(QWidget):
     def _track_loop(self) -> None:
         while True:
             text = current_track()
-            self.track_changed.emit(text)
+            pos, length = playback_progress() if text else (0.0, 0.0)
+            self.track_changed.emit(text, pos, length)
             time.sleep(1.0)
 
-    def _set_track(self, text: str) -> None:
-        if text == self._track:
-            return
+    def _set_track(self, text: str, pos: float, length: float) -> None:
+        changed = text != self._track
         self._track = text
-        self._fit()
+        self._pos_sec = pos
+        self._len_sec = length
+        if changed:
+            self._fit()
         self.update()
 
     def _tick(self) -> None:
@@ -161,13 +208,16 @@ class GothamClock(QWidget):
         block_h = day_m.height() + 6 + week_m.height()
         height = 10 + max(time_m.height(), block_h) + 8
         if self._track:
-            height += track_m.height()
             shown = track_m.elidedText(self._track, Qt.TextElideMode.ElideRight, _TRACK_WIDTH)
-            width = max(width, 24 + track_m.horizontalAdvance(shown))
+            track_w = track_m.horizontalAdvance(shown)
+            # Риски и полоска укладываются в ширину названия.
+            width = max(width, 24 + track_w)
+            height += track_m.height() + _BAR_GAP + max(_BAR_H, _TICK_H)
         self.resize(max(width, 480), height)
 
     def paintEvent(self, _event) -> None:
         painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
         time_font, day_font, month_font, week_font, track_font = self._fonts()
         hhmm, day, month_year, week = self._parts()
@@ -201,15 +251,77 @@ class GothamClock(QWidget):
         painter.setFont(week_font)
         painter.drawText(date_x, week_base, week)
 
+        self._prev_rect = QRect()
+        self._next_rect = QRect()
+        self._bar_rect = QRect()
+
         if self._track:
             painter.setFont(track_font)
             track_m = painter.fontMetrics()
             shown = track_m.elidedText(self._track, Qt.TextElideMode.ElideRight, _TRACK_WIDTH)
             track_w = track_m.horizontalAdvance(shown)
+            # Название по центру; риски строго внутри его краёв, полоска между ними.
+            track_x = (self.width() - track_w) // 2
             track_base = week_base + week_m.descent() + track_m.ascent()
+            bar_y = track_base + track_m.descent() + _BAR_GAP
+            tick_y = bar_y + (_BAR_H - _TICK_H) // 2
+            prev_x = track_x
+            next_x = track_x + track_w - _TICK_W
+            bar_x = prev_x + _TICK_W + _BTN_GAP
+            bar_w = max(8, next_x - _BTN_GAP - bar_x)
+            pad_x, pad_y = 6, 10
+
+            self._prev_rect = QRect(
+                prev_x - pad_x, tick_y - pad_y, _TICK_W + pad_x * 2, _TICK_H + pad_y * 2
+            )
+            self._next_rect = QRect(
+                next_x - pad_x, tick_y - pad_y, _TICK_W + pad_x * 2, _TICK_H + pad_y * 2
+            )
+            self._bar_rect = QRect(bar_x, bar_y, bar_w, _BAR_H)
+
             painter.setPen(QColor("#C0C0C0"))
-            painter.drawText((self.width() - track_w) // 2, track_base, shown)
+            painter.drawText(track_x, track_base, shown)
+
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(255, 255, 255, 40))
+            painter.drawRoundedRect(self._bar_rect, 1, 1)
+            if self._len_sec > 1.0:
+                ratio = min(1.0, self._pos_sec / self._len_sec)
+                fill = QRect(bar_x, bar_y, max(2, int(bar_w * ratio)), _BAR_H)
+                painter.setBrush(QColor("#C0C0C0"))
+                painter.drawRoundedRect(fill, 1, 1)
+
+            painter.setBrush(QColor("#6E6E6E"))
+            painter.drawRoundedRect(prev_x, tick_y, _TICK_W, _TICK_H, 1, 1)
+            painter.drawRoundedRect(next_x, tick_y, _TICK_W, _TICK_H, 1, 1)
         painter.end()
+
+    def _hit_action(self, local: QPoint) -> str | tuple[str, int] | None:
+        if not self._track:
+            return None
+        if self._prev_rect.contains(local):
+            return "prev"
+        if self._next_rect.contains(local):
+            return "next"
+        if self._bar_rect.contains(local) and self._len_sec > 1.0:
+            return ("seek", local.x())
+        return None
+
+    def _run_action(self, action: str | tuple[str, int]) -> None:
+        if action == "prev":
+            playlist_prev()
+        elif action == "next":
+            playlist_next()
+        elif isinstance(action, tuple) and action[0] == "seek":
+            x = action[1]
+            if self._bar_rect.width() <= 0 or self._len_sec <= 0:
+                return
+            ratio = (x - self._bar_rect.x()) / self._bar_rect.width()
+            ratio = max(0.0, min(1.0, ratio))
+            seek_to(self._len_sec * ratio)
+        text = current_track()
+        pos, length = playback_progress() if text else (0.0, 0.0)
+        self._set_track(text, pos, length)
 
     def _default_pos(self) -> tuple[int, int]:
         # Ноутбук снизу в раскладке, не верхний HDMI. Без сдвига −80 — ровно центр.
@@ -359,23 +471,51 @@ class GothamClock(QWidget):
             x11.XCloseDisplay(display)
 
     def mousePressEvent(self, event) -> None:
-        if event.button() == Qt.MouseButton.LeftButton:
-            self._drag = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
-            event.accept()
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
+        local = event.position().toPoint()
+        action = self._hit_action(local)
+        self._press_global = event.globalPosition().toPoint()
+        if action is not None:
+            self._pending = action
+            self._drag = None
+        else:
+            self._pending = None
+            self._drag = self._press_global - self.frameGeometry().topLeft()
+        event.accept()
 
     def mouseMoveEvent(self, event) -> None:
-        if self._drag is not None and event.buttons() & Qt.MouseButton.LeftButton:
-            self.move(event.globalPosition().toPoint() - self._drag)
+        if event.buttons() != Qt.MouseButton.LeftButton:
+            return
+        global_pos = event.globalPosition().toPoint()
+        if self._press_global is not None and self._pending is not None:
+            if (global_pos - self._press_global).manhattanLength() > _DRAG_SLOP:
+                # Ушли с кнопки — тащим окно, действие отменяем.
+                self._pending = None
+                self._drag = self._press_global - self.frameGeometry().topLeft()
+        if self._drag is not None:
+            self.move(global_pos - self._drag)
             self.lower()
-            event.accept()
+        event.accept()
 
     def mouseReleaseEvent(self, event) -> None:
-        if event.button() == Qt.MouseButton.LeftButton:
-            self._drag = None
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
+        moved = False
+        if self._press_global is not None:
+            moved = (
+                event.globalPosition().toPoint() - self._press_global
+            ).manhattanLength() > _DRAG_SLOP
+        if self._pending is not None and not moved:
+            self._run_action(self._pending)
+        elif self._drag is not None:
             self._save_pos()
-            self.lower()
             self._skip_dock()
-            event.accept()
+        self._pending = None
+        self._drag = None
+        self._press_global = None
+        self.lower()
+        event.accept()
 
 
 def _lock() -> None:
