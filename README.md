@@ -8,7 +8,7 @@
 ## Зависимости
 
 - Python 3.11+
-- [PySide6](https://pypi.org/project/PySide6/)
+- [PySide6-Essentials](https://pypi.org/project/PySide6-Essentials/)
 - шрифты: Impact, GE Inspira, Adwaita Sans
 - для трека: [Audacious](https://audacious-media-player.org/) и `audtool`
 - X11 / XWayland (флаги EWMH через libX11)

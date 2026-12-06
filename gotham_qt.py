@@ -31,9 +31,19 @@ _TRACK_WIDTH = 720
 _BTN_GAP = 8
 _BAR_H = 3
 _BAR_GAP = 6
+_BAR_HIT_PAD = 10
 _DRAG_SLOP = 4
 _TICK_W = 10
 _TICK_H = 4
+# Риски + зазоры + минимальная полоска — иначе на коротком названии всё слипается.
+_TRACK_CTRL_MIN = _TICK_W * 2 + _BTN_GAP * 2 + 8
+
+
+def _ensure_dir() -> None:
+    try:
+        _DIR.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
 
 
 def _run(args: list[str]) -> str:
@@ -52,7 +62,17 @@ def _run(args: list[str]) -> str:
 
 
 def _audacious_running() -> bool:
-    return subprocess.run(["pgrep", "-x", "audacious"], capture_output=True).returncode == 0
+    try:
+        return (
+            subprocess.run(
+                ["pgrep", "-x", "audacious"],
+                capture_output=True,
+                timeout=0.6,
+            ).returncode
+            == 0
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
 
 
 def current_track() -> str:
@@ -209,8 +229,8 @@ class GothamClock(QWidget):
         height = 10 + max(time_m.height(), block_h) + 8
         if self._track:
             shown = track_m.elidedText(self._track, Qt.TextElideMode.ElideRight, _TRACK_WIDTH)
-            track_w = track_m.horizontalAdvance(shown)
-            # Риски и полоска укладываются в ширину названия.
+            track_w = max(track_m.horizontalAdvance(shown), _TRACK_CTRL_MIN)
+            # Риски и полоска укладываются в ширину названия (не уже минимума).
             width = max(width, 24 + track_w)
             height += track_m.height() + _BAR_GAP + max(_BAR_H, _TICK_H)
         self.resize(max(width, 480), height)
@@ -259,14 +279,16 @@ class GothamClock(QWidget):
             painter.setFont(track_font)
             track_m = painter.fontMetrics()
             shown = track_m.elidedText(self._track, Qt.TextElideMode.ElideRight, _TRACK_WIDTH)
-            track_w = track_m.horizontalAdvance(shown)
-            # Название по центру; риски строго внутри его краёв, полоска между ними.
-            track_x = (self.width() - track_w) // 2
+            text_w = track_m.horizontalAdvance(shown)
+            ctrl_w = max(text_w, _TRACK_CTRL_MIN)
+            # Название по центру контрольной зоны; риски по её краям, полоска между ними.
+            track_x = (self.width() - ctrl_w) // 2
+            text_x = track_x + (ctrl_w - text_w) // 2
             track_base = week_base + week_m.descent() + track_m.ascent()
             bar_y = track_base + track_m.descent() + _BAR_GAP
             tick_y = bar_y + (_BAR_H - _TICK_H) // 2
             prev_x = track_x
-            next_x = track_x + track_w - _TICK_W
+            next_x = track_x + ctrl_w - _TICK_W
             bar_x = prev_x + _TICK_W + _BTN_GAP
             bar_w = max(8, next_x - _BTN_GAP - bar_x)
             pad_x, pad_y = 6, 10
@@ -280,7 +302,7 @@ class GothamClock(QWidget):
             self._bar_rect = QRect(bar_x, bar_y, bar_w, _BAR_H)
 
             painter.setPen(QColor("#C0C0C0"))
-            painter.drawText(track_x, track_base, shown)
+            painter.drawText(text_x, track_base, shown)
 
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor(255, 255, 255, 40))
@@ -303,25 +325,33 @@ class GothamClock(QWidget):
             return "prev"
         if self._next_rect.contains(local):
             return "next"
-        if self._bar_rect.contains(local) and self._len_sec > 1.0:
+        bar_hit = self._bar_rect.adjusted(0, -_BAR_HIT_PAD, 0, _BAR_HIT_PAD)
+        if bar_hit.contains(local) and self._len_sec > 1.0:
             return ("seek", local.x())
         return None
 
     def _run_action(self, action: str | tuple[str, int]) -> None:
-        if action == "prev":
-            playlist_prev()
-        elif action == "next":
-            playlist_next()
-        elif isinstance(action, tuple) and action[0] == "seek":
-            x = action[1]
-            if self._bar_rect.width() <= 0 or self._len_sec <= 0:
-                return
-            ratio = (x - self._bar_rect.x()) / self._bar_rect.width()
-            ratio = max(0.0, min(1.0, ratio))
-            seek_to(self._len_sec * ratio)
-        text = current_track()
-        pos, length = playback_progress() if text else (0.0, 0.0)
-        self._set_track(text, pos, length)
+        # audtool в фоне — клик не подвисает на UI-потоке.
+        bar_x = self._bar_rect.x()
+        bar_w = self._bar_rect.width()
+        len_sec = self._len_sec
+
+        def work() -> None:
+            if action == "prev":
+                playlist_prev()
+            elif action == "next":
+                playlist_next()
+            elif isinstance(action, tuple) and action[0] == "seek":
+                if bar_w <= 0 or len_sec <= 0:
+                    return
+                ratio = (action[1] - bar_x) / bar_w
+                ratio = max(0.0, min(1.0, ratio))
+                seek_to(len_sec * ratio)
+            text = current_track()
+            pos, length = playback_progress() if text else (0.0, 0.0)
+            self.track_changed.emit(text, pos, length)
+
+        threading.Thread(target=work, name="gotham-action", daemon=True).start()
 
     def _default_pos(self) -> tuple[int, int]:
         # Ноутбук снизу в раскладке, не верхний HDMI. Без сдвига −80 — ровно центр.
@@ -350,6 +380,7 @@ class GothamClock(QWidget):
         return None
 
     def _save_pos(self) -> None:
+        _ensure_dir()
         try:
             _POS_PATH.write_text(
                 json.dumps({"x": self.x(), "y": self.y()}),
@@ -519,7 +550,11 @@ class GothamClock(QWidget):
 
 
 def _lock() -> None:
-    handle = open(_LOCK_PATH, "a", encoding="utf-8")
+    _ensure_dir()
+    try:
+        handle = open(_LOCK_PATH, "a", encoding="utf-8")
+    except OSError:
+        sys.exit(1)
     try:
         import fcntl
 
