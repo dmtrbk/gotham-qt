@@ -2,7 +2,9 @@
 Type=Application
 Name=Gotham Qt
 Comment=Часы и трек Audacious
-Exec=/home/real/gotham-qt/.venv/bin/python /home/real/gotham-qt/gotham_qt.py
+# Шаблон. Реальный файл с абсолютными путями пишет ./install.sh
+# в ~/.config/autostart/gotham-qt.desktop
+Exec=/home/USER/gotham-qt/.venv/bin/python /home/USER/gotham-qt/gotham_qt.py
 Hidden=false
 NoDisplay=false
 X-GNOME-Autostart-enabled=true

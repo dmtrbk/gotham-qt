@@ -18,29 +18,21 @@
 ```bash
 git clone https://github.com/dmtrbk/gotham-qt.git ~/gotham-qt
 cd ~/gotham-qt
-python -m venv .venv
-.venv/bin/pip install -r requirements.txt
+./install.sh
 ```
 
-Позиция окна пишется в `~/.conky/gotham_qt.pos` после перетаскивания.
+Скрипт создаёт `.venv`, ставит зависимости, пишет user-unit и `.desktop`
+с путями к этой копии репозитория, затем `enable --now`.
+Без автозапуска: `./install.sh --no-start`.
+
+Позиция и lock — в `~/.config/gotham-qt/` (при первом запуске подхватывается старый `~/.conky/gotham_qt.pos`).
 
 ## Запуск
 
 ```bash
 .venv/bin/python gotham_qt.py
-```
-
-Автозапуск GNOME: скопируй `gotham-qt.desktop` в `~/.config/autostart/`
-и поправь пути к python/скрипту.
-
-Или user-unit:
-
-```bash
-mkdir -p ~/.config/systemd/user
-cp gotham-qt.service ~/.config/systemd/user/
-# поправь ExecStart под свой путь
-systemctl --user daemon-reload
-systemctl --user enable --now gotham-qt.service
+# или
+systemctl --user status gotham-qt.service
 ```
 
 ## Лицензия

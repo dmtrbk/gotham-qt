@@ -4,12 +4,13 @@ After=graphical-session.target
 
 [Service]
 Type=simple
-WorkingDirectory=%h/.conky
-# Подставь свой python с PySide6, например %h/gotham-qt/.venv/bin/python
+WorkingDirectory=%h/gotham-qt
+# Лучше поставить через ./install.sh — он проставит реальные пути.
 ExecStart=%h/gotham-qt/.venv/bin/python %h/gotham-qt/gotham_qt.py
 Environment=DISPLAY=:0
 Environment=WAYLAND_DISPLAY=wayland-0
 Environment=QT_QPA_PLATFORM=xcb
+Environment=XDG_RUNTIME_DIR=%t
 Restart=on-failure
 RestartSec=2
 

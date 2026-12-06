@@ -24,9 +24,10 @@ from PySide6.QtWidgets import QApplication, QWidget
 
 locale.setlocale(locale.LC_TIME, "")
 
-_DIR = Path.home() / ".conky"
+_DIR = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")) / "gotham-qt"
 _POS_PATH = _DIR / "gotham_qt.pos"
 _LOCK_PATH = _DIR / "gotham_qt.lock"
+_LEGACY_POS = Path.home() / ".conky" / "gotham_qt.pos"
 _TRACK_WIDTH = 720
 _BTN_GAP = 8
 _BAR_H = 3
@@ -42,6 +43,14 @@ _TRACK_CTRL_MIN = _TICK_W * 2 + _BTN_GAP * 2 + 8
 def _ensure_dir() -> None:
     try:
         _DIR.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return
+    # Старый путь от Conky — один раз переносим позицию.
+    if _POS_PATH.exists():
+        return
+    try:
+        if _LEGACY_POS.is_file():
+            _POS_PATH.write_text(_LEGACY_POS.read_text(encoding="utf-8"), encoding="utf-8")
     except OSError:
         pass
 
