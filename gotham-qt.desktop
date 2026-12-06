@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Gotham Qt
+Comment=Часы и трек Audacious
+Exec=/home/real/gotham-qt/.venv/bin/python /home/real/gotham-qt/gotham_qt.py
+Hidden=false
+NoDisplay=false
+X-GNOME-Autostart-enabled=true
