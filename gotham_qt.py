@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-# Часы Gotham и строка трека Audacious. Не часть Джарвиса.
+# Часы Gotham, погода и строка трека Audacious. Не часть Джарвиса.
 # Окно без рамки, под остальными окнами, перетаскивается мышью.
 # Клик по полоске — перемотка; ‹ › — предыдущий / следующий трек.
+# ПКМ — меню: показать или спрятать погоду.
 
 from __future__ import annotations
 
 import json
 import locale
+import logging
 import os
 import re
 import subprocess
@@ -19,8 +21,8 @@ from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "xcb")
 
 from PySide6.QtCore import QPoint, QRect, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QGuiApplication, QPainter
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtGui import QAction, QColor, QFont, QFontMetrics, QGuiApplication, QPainter
+from PySide6.QtWidgets import QApplication, QMenu, QWidget
 
 locale.setlocale(locale.LC_TIME, "")
 
@@ -84,32 +86,100 @@ def _audacious_running() -> bool:
         return False
 
 
+_SEP = re.compile(r"\s+[-–—]\s+")
+_PARENS = re.compile(r"\s*[\(\[\{][^)\]\}]*[\)\]\}]")
+_SOURCE_TAIL = re.compile(
+    r"(?i)\s*[-–—]\s*\S*hostingradio\.ru\S*"
+    r"|\s*[-–—]\s*nashe songs\s*"
+)
+_SOURCE_ARTIST = re.compile(
+    r"(?i)^(nashe|наше)(\s|$)|(^|.*\s)(songs|radio|радио|hostingradio)(\s|$)"
+    r"|^музыка$|^music$|^unknown( artist)?$|^various( artists)?$"
+)
+
+
+def _strip_parens(text: str) -> str:
+    """Убирает (...) / [...] / {...} и лишние пробелы/дефисы по краям."""
+    out = text
+    prev = None
+    while prev != out:
+        prev = out
+        out = _PARENS.sub("", out)
+    return re.sub(r"\s{2,}", " ", out).strip(" \t-–—")
+
+
+def _clean_piece(text: str) -> str:
+    text = _SOURCE_TAIL.sub("", text or "")
+    text = re.sub(r"(?i)^nashe songs\s*[-–—]\s*", "", text)
+    return _strip_parens(text)
+
+
+def _is_source_artist(artist: str) -> bool:
+    artist = artist.strip()
+    return not artist or _SOURCE_ARTIST.search(artist) is not None
+
+
+def _split_artist_title(text: str) -> tuple[str, str] | None:
+    parts = [p.strip() for p in _SEP.split(text) if p.strip()]
+    if len(parts) < 2:
+        return None
+    # «Музыка - Jarvis - Artist - Title» → берём две последние осмысленные части.
+    while len(parts) > 2 and _is_source_artist(parts[0]):
+        parts.pop(0)
+    if len(parts) == 2:
+        return parts[0], parts[1]
+    if len(parts) > 2:
+        return parts[-2], parts[-1]
+    return None
+
+
+def _format_track(artist: str, title: str) -> str:
+    artist = _clean_piece(artist)
+    title = _clean_piece(title)
+    embedded = _split_artist_title(title) if title else None
+
+    if embedded and _is_source_artist(artist):
+        # Станция/папка в artist, а в title уже «Исполнитель - Песня».
+        artist, title = embedded
+    elif _is_source_artist(artist):
+        artist = ""
+    elif (
+        embedded
+        and artist
+        and _SEP.split(title, maxsplit=1)[0].strip().lower() == artist.lower()
+    ):
+        # Теги вида artist=X, title=«X - Song».
+        artist, title = embedded
+
+    if artist and title:
+        return f"{artist} — {title}"
+    return title or artist
+
+
 def current_track() -> str:
-    """Строка трека; пусто, если Audacious не запущен."""
+    """Исполнитель — песня; без источников и без скобок в названии."""
     if not _audacious_running():
         return ""
     artist = _run(["audtool", "--current-song-tuple-data", "artist"])
     title = _run(["audtool", "--current-song-tuple-data", "title"])
-    artist_l = artist.lower()
-    if title and (
-        artist.startswith("Nashe")
-        or artist.startswith("Наше")
-        or "Songs" in artist
-        or "Radio" in artist
-        or "радио" in artist_l
-        or " - " in title
-    ):
-        return title
-    if artist and title:
-        return f"{artist} — {title}"
-    if title:
-        return title
-    if artist:
-        return artist
-    raw = _run(["audtool", "--current-song"])
-    raw = re.sub(r" - [^ ]*hostingradio\.ru", "", raw)
-    raw = re.sub(r"^Nashe Songs - ", "", raw)
-    return raw.strip()
+    formatted = _format_track(artist, title)
+    if formatted:
+        return formatted
+
+    filename = _run(["audtool", "--current-song-filename"])
+    if filename:
+        stem = _clean_piece(Path(filename).stem)
+        embedded = _split_artist_title(stem)
+        if embedded:
+            return f"{embedded[0]} — {embedded[1]}"
+        if stem:
+            return stem
+
+    raw = _clean_piece(_run(["audtool", "--current-song"]))
+    embedded = _split_artist_title(raw)
+    if embedded:
+        return f"{embedded[0]} — {embedded[1]}"
+    return raw
 
 
 def playback_progress() -> tuple[float, float]:
@@ -136,6 +206,53 @@ def playlist_next() -> None:
     _run(["audtool", "--playlist-advance"])
 
 
+_MENU_QSS = """
+QMenu {
+    background-color: #161616;
+    color: #EAEAEA;
+    border: 1px solid #3a3a3a;
+    padding: 4px 0;
+    font-family: "Adwaita Sans";
+    font-size: 14px;
+}
+QMenu::item {
+    padding: 6px 18px 6px 28px;
+    background: transparent;
+}
+QMenu::item:selected {
+    background-color: #2a2a2a;
+    color: #FFA300;
+}
+QMenu::indicator {
+    width: 12px;
+    height: 12px;
+    left: 8px;
+}
+QMenu::indicator:non-exclusive:checked {
+    background: #FFA300;
+    border: 1px solid #FFA300;
+}
+QMenu::indicator:non-exclusive:unchecked {
+    background: transparent;
+    border: 1px solid #8a8a8a;
+}
+"""
+
+
+def build_weather_menu(enabled: bool, on_toggle) -> QMenu:
+    """Меню часов. on_toggle(bool) — новое состояние пункта «Погода»."""
+    menu = QMenu()
+    menu.setStyleSheet(_MENU_QSS)
+    action = QAction("Погода", menu)
+    action.setCheckable(True)
+    action.blockSignals(True)
+    action.setChecked(enabled)
+    action.blockSignals(False)
+    action.toggled.connect(on_toggle)
+    menu.addAction(action)
+    return menu
+
+
 class GothamClock(QWidget):
     # text, position_sec, length_sec
     track_changed = Signal(str, float, float)
@@ -159,6 +276,7 @@ class GothamClock(QWidget):
         self._press_global: QPoint | None = None
         self._pending: str | tuple[str, int] | None = None
         self._placed = False
+        self._dragged_by_user = False
         self._prev_rect = QRect()
         self._next_rect = QRect()
         self._bar_rect = QRect()
@@ -373,19 +491,26 @@ class GothamClock(QWidget):
         y = geo.y() + 30
         return x, y
 
-    def _load_pos(self) -> tuple[int, int] | None:
+    def _remembered_pos(self) -> tuple[int, int] | None:
         try:
             data = json.loads(_POS_PATH.read_text(encoding="utf-8"))
-            x, y = int(data["x"]), int(data["y"])
+            return int(data["x"]), int(data["y"])
         except (OSError, ValueError, KeyError, TypeError):
             return None
+
+    def _pos_on_screen(self, x: int, y: int) -> bool:
         # Центр окна должен лежать на экране. ±80 пускал часы «на стык» и они
         # пропадали с большого монитора на ноутбук.
         cx = x + max(40, self.width() // 2)
         cy = y + max(16, self.height() // 3)
-        for screen in QGuiApplication.screens():
-            if screen.geometry().contains(cx, cy):
-                return x, y
+        return any(
+            screen.geometry().contains(cx, cy) for screen in QGuiApplication.screens()
+        )
+
+    def _load_pos(self) -> tuple[int, int] | None:
+        saved = self._remembered_pos()
+        if saved and self._pos_on_screen(*saved):
+            return saved
         return None
 
     def _save_pos(self) -> None:
@@ -402,6 +527,14 @@ class GothamClock(QWidget):
         QTimer.singleShot(400, self._ensure_on_screen)
 
     def _ensure_on_screen(self) -> None:
+        # Экран может появиться на долю секунды позже старта. Тогда сохранённая
+        # точка снова годится — возвращаем окно, если его ещё не перетаскивали.
+        saved = self._remembered_pos()
+        if saved and self._pos_on_screen(*saved) and not self._dragged_by_user:
+            if (self.x(), self.y()) != saved:
+                self.move(*saved)
+                self.lower()
+            return
         point = QPoint(self.x() + 40, self.y() + 20)
         if any(screen.geometry().contains(point) for screen in QGuiApplication.screens()):
             return
@@ -510,7 +643,27 @@ class GothamClock(QWidget):
         finally:
             x11.XCloseDisplay(display)
 
+    def _toggle_weather(self, checked: bool) -> None:
+        from weather_qt import set_weather_enabled
+
+        set_weather_enabled(checked)
+        board = getattr(self, "weather_board", None)
+        if board is not None:
+            board.set_enabled(checked)
+
+    def _show_weather_menu(self, global_pos: QPoint) -> None:
+        from weather_qt import weather_enabled
+
+        menu = build_weather_menu(weather_enabled(), self._toggle_weather)
+        menu.exec(global_pos)
+        self.lower()
+        QTimer.singleShot(0, self._skip_dock)
+
     def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.RightButton:
+            self._show_weather_menu(event.globalPosition().toPoint())
+            event.accept()
+            return
         if event.button() != Qt.MouseButton.LeftButton:
             return
         local = event.position().toPoint()
@@ -548,7 +701,8 @@ class GothamClock(QWidget):
             ).manhattanLength() > _DRAG_SLOP
         if self._pending is not None and not moved:
             self._run_action(self._pending)
-        elif self._drag is not None:
+        elif self._drag is not None and moved:
+            self._dragged_by_user = True
             self._save_pos()
             self._skip_dock()
         self._pending = None
@@ -580,6 +734,12 @@ def main() -> None:
     window = GothamClock()
     window.show()
     window.lower()
+    try:
+        from weather_qt import WeatherBoard
+
+        window.weather_board = WeatherBoard()
+    except Exception:
+        logging.exception("[Погода] Виджет не открылся")
     sys.exit(app.exec())
 
 

@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Gotham Qt
-Comment=Часы и трек Audacious
+Comment=Часы, погода и трек Audacious
 # Шаблон. Реальный файл с абсолютными путями пишет ./install.sh
 # в ~/.config/autostart/gotham-qt.desktop
 Exec=/home/USER/gotham-qt/.venv/bin/python /home/USER/gotham-qt/gotham_qt.py

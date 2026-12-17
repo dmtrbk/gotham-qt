@@ -44,7 +44,7 @@ mkdir -p "$CFG_DIR" "$UNIT_DIR" "$AUTOSTART_DIR"
 echo "==> systemd --user ($UNIT_DIR/gotham-qt.service)"
 cat >"$UNIT_DIR/gotham-qt.service" <<EOF
 [Unit]
-Description=Gotham Qt clock and track
+Description=Gotham Qt clock, weather and track
 After=graphical-session.target
 
 [Service]
@@ -67,7 +67,7 @@ cat >"$AUTOSTART_DIR/gotham-qt.desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Name=Gotham Qt
-Comment=Часы и трек Audacious
+Comment=Часы, погода и трек Audacious
 Exec=$PYTHON $ROOT/gotham_qt.py
 Hidden=false
 NoDisplay=false

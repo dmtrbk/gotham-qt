@@ -1,5 +1,5 @@
 [Unit]
-Description=Gotham Qt clock and track
+Description=Gotham Qt clock, weather and track
 After=graphical-session.target
 
 [Service]
