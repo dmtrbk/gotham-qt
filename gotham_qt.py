@@ -2,8 +2,8 @@
 # Часы Gotham, погода и строка трека Audacious. Не часть Джарвиса.
 # Окно без рамки, под остальными окнами, перетаскивается мышью.
 # Полоска на всю ширину окна: клик или перетаскивание — перемотка.
-# Риски по краям — предыдущий / следующий; центр под полоской — пауза.
-# Длинное название прокручивается. ПКМ — меню: показать или спрятать погоду.
+# Под полоской: предыдущий, пауза, следующий. Длинное название прокручивается.
+# ПКМ — меню: показать или спрятать погоду.
 
 from __future__ import annotations
 
@@ -40,17 +40,17 @@ _POS_PATH = _DIR / "gotham_qt.pos"
 _LOCK_PATH = _DIR / "gotham_qt.lock"
 _LEGACY_POS = Path.home() / ".conky" / "gotham_qt.pos"
 _PAD_X = 12
-_BTN_GAP = 8
 _BAR_H = 3
 _BAR_H_HOT = 6
 _BAR_GAP = 6
 _BAR_HIT_PAD = 10
 _TIME_GAP = 3
 _DRAG_SLOP = 4
-_TICK_W = 10
-_TICK_H = 4
 _PLAY_W = 12
 _PLAY_H = 12
+_SKIP_W = 10
+_SKIP_H = 12
+_CTRL_GAP = 16
 _MARQUEE_MS = 40
 _MARQUEE_SPEED = 36.0
 _MARQUEE_WAIT = 1.8
@@ -434,9 +434,9 @@ class GothamClock(QWidget):
             height += (
                 track_m.height()
                 + _BAR_GAP
-                + max(_BAR_H_HOT, _TICK_H)
+                + _BAR_H_HOT
                 + _TIME_GAP
-                + max(stamp_m.height(), _PLAY_H)
+                + max(stamp_m.height(), _PLAY_H, _SKIP_H)
             )
         self.resize(max(width, 480), height)
         self._sync_marquee()
@@ -522,23 +522,12 @@ class GothamClock(QWidget):
             painter.drawText(text_x, track_base, self._track)
             painter.restore()
 
-            slot_h = max(_BAR_H_HOT, _TICK_H)
+            slot_h = _BAR_H_HOT
             slot_y = track_base + track_m.descent() + _BAR_GAP
             bar_h = _BAR_H_HOT if (self._bar_hot or self._seeking) else _BAR_H
             bar_y = slot_y + (slot_h - bar_h) // 2
-            tick_y = slot_y + (slot_h - _TICK_H) // 2
-            prev_x = inner_x
-            next_x = inner_x + inner_w - _TICK_W
-            bar_x = prev_x + _TICK_W + _BTN_GAP
-            bar_w = max(8, next_x - _BTN_GAP - bar_x)
-            pad_x, pad_y = 6, 10
-
-            self._prev_rect = QRect(
-                prev_x - pad_x, tick_y - pad_y, _TICK_W + pad_x * 2, _TICK_H + pad_y * 2
-            )
-            self._next_rect = QRect(
-                next_x - pad_x, tick_y - pad_y, _TICK_W + pad_x * 2, _TICK_H + pad_y * 2
-            )
+            bar_x = inner_x
+            bar_w = inner_w
             self._bar_rect = QRect(bar_x, bar_y, bar_w, bar_h)
 
             pos_sec = self._display_pos()
@@ -551,10 +540,6 @@ class GothamClock(QWidget):
                 painter.setBrush(QColor("#C0C0C0"))
                 painter.drawRoundedRect(fill, 1, 1)
 
-            painter.setBrush(QColor("#6E6E6E"))
-            painter.drawRoundedRect(prev_x, tick_y, _TICK_W, _TICK_H, 1, 1)
-            painter.drawRoundedRect(next_x, tick_y, _TICK_W, _TICK_H, 1, 1)
-
             painter.setFont(stamp_font)
             stamp_m = painter.fontMetrics()
             time_top = slot_y + slot_h + _TIME_GAP
@@ -566,11 +551,21 @@ class GothamClock(QWidget):
                 inner_x + inner_w - stamp_m.horizontalAdvance(total), time_base, total
             )
 
-            play_h = max(stamp_m.height(), _PLAY_H)
-            play_x = (self.width() - _PLAY_W) // 2
-            play_y = time_top + (play_h - _PLAY_H) // 2
-            self._play_rect = QRect(play_x - 8, time_top - 4, _PLAY_W + 16, play_h + 8)
+            row_h = max(stamp_m.height(), _PLAY_H, _SKIP_H)
+            cluster_w = _SKIP_W + _CTRL_GAP + _PLAY_W + _CTRL_GAP + _SKIP_W
+            cluster_x = (self.width() - cluster_w) // 2
+            play_x = cluster_x + _SKIP_W + _CTRL_GAP
+            play_y = time_top + (row_h - _PLAY_H) // 2
+            prev_x = cluster_x
+            next_x = play_x + _PLAY_W + _CTRL_GAP
+            skip_y = time_top + (row_h - _SKIP_H) // 2
+            pad = 8
+            self._prev_rect = QRect(prev_x - pad, time_top - 4, _SKIP_W + pad * 2, row_h + 8)
+            self._play_rect = QRect(play_x - pad, time_top - 4, _PLAY_W + pad * 2, row_h + 8)
+            self._next_rect = QRect(next_x - pad, time_top - 4, _SKIP_W + pad * 2, row_h + 8)
+            self._paint_skip(painter, prev_x, skip_y, forward=False)
             self._paint_play_pause(painter, play_x, play_y)
+            self._paint_skip(painter, next_x, skip_y, forward=True)
         painter.end()
 
     def _display_pos(self) -> float:
@@ -592,6 +587,21 @@ class GothamClock(QWidget):
             return
         painter.drawRoundedRect(x + 1, y, 3, _PLAY_H, 1, 1)
         painter.drawRoundedRect(x + 8, y, 3, _PLAY_H, 1, 1)
+
+    def _paint_skip(self, painter: QPainter, x: int, y: int, forward: bool) -> None:
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#C0C0C0"))
+        path = QPainterPath()
+        if forward:
+            path.moveTo(x, y)
+            path.lineTo(x + _SKIP_W, y + _SKIP_H / 2)
+            path.lineTo(x, y + _SKIP_H)
+        else:
+            path.moveTo(x + _SKIP_W, y)
+            path.lineTo(x, y + _SKIP_H / 2)
+            path.lineTo(x + _SKIP_W, y + _SKIP_H)
+        path.closeSubpath()
+        painter.drawPath(path)
 
     def _bar_hit_rect(self) -> QRect:
         return self._bar_rect.adjusted(0, -_BAR_HIT_PAD, 0, _BAR_HIT_PAD)
